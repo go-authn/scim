@@ -78,7 +78,9 @@ func NewMemory() *Memory {
 // narrowing a list by Filter.Equality: a Backend that compares by plain case
 // insensitivity (lower(x) = lower(?), strings.EqualFold) disagrees with the
 // Server, which finds a name POST refused and applies this key to every
-// string operator on userName. Narrow with UserNameKey (an indexed column
+// string operator on userName (sw, ew and co match parts of the key, not whole
+// characters of the name as written: one character may fold to several).
+// Narrow with UserNameKey (an indexed column
 // holding the key) or return everything. See foldKey for the definition.
 func UserNameKey(s string) string { return foldKey(s) }
 

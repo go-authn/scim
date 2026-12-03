@@ -78,8 +78,12 @@ plain case insensitivity (`lower(x) = lower(?)`, `strings.EqualFold`) disagrees
 with the Server: it leaves a name that POST refuses with 409 unfindable, or
 stores two accounts under one key: a list whose filter reads `userName` and
 whose matches include two of them is refused with 500 (`ErrorLog` gets both
-ids, never the names), never answered with one of them. Every string operator on `userName` (`eq ne sw ew co gt ge lt le`)
-compares the keys of both sides; other attributes are lower-cased.
+ids, never the names), never answered with one of them. Every string operator
+on `userName` (`eq ne sw ew co gt ge lt le`) compares the keys of both sides;
+other attributes are lower-cased. `sw`, `ew` and `co` therefore match parts of
+the KEY, not whole characters of the name as written: one character can fold to
+several (`ﷺ` has a key of many characters), so `sw "ص"` can match a name that
+does not start with that character.
 
 A Backend may also implement `ConditionalDeleter` (`DeleteUserIf` and
 `DeleteGroupIf`, delete only at the given version). `DELETE` with `If-Match`
