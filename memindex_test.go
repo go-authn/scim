@@ -79,6 +79,27 @@ func TestFoldKeyAllocations(t *testing.T) {
 	}
 }
 
+// TestFoldKeyTakesTheASCIIFastPath: an ASCII name never reaches the full
+// chain, any other name does (the two give the same key for ASCII, so the
+// allocation counts cannot tell them apart; the onSlowPath seam can).
+func TestFoldKeyTakesTheASCIIFastPath(t *testing.T) {
+	var hits int
+	onSlowPath = func() { hits++ }
+	defer func() { onSlowPath = nil }()
+	for _, s := range []string{"", "alice", "Alice.Smith", "\x7f"} {
+		foldKey(s)
+	}
+	if hits != 0 {
+		t.Fatalf("ASCII names took the slow path %d times", hits)
+	}
+	for _, s := range []string{"é", "alicé", "ａlice", "a\x80", "\xff"} {
+		foldKey(s)
+	}
+	if hits != 5 {
+		t.Fatalf("non-ASCII names took the slow path %d times, want 5", hits)
+	}
+}
+
 // TestMemoryIndexAgainstScan drives random creates, replaces and deletes and
 // asks, before each write, whether the index and the old scan agree on every
 // candidate name; after each write the index must be exactly the stored

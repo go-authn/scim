@@ -106,11 +106,18 @@ func foldKey(s string) string {
 	// The key is in NFKD, not NFKC: D145 compares NFKD strings, and a
 	// recomposed string would be one more place for two spellings to part.
 	// Bytes that are not UTF-8 count as U+FFFD each, as in strings.EqualFold.
+	if onSlowPath != nil {
+		onSlowPath()
+	}
 	if !utf8.ValidString(s) {
 		s = replaceInvalid(s)
 	}
 	return norm.NFKD.String(caseFold(norm.NFKD.String(caseFold(norm.NFD.String(s)))))
 }
+
+// onSlowPath is a test seam, nil in production: the ASCII fast path and the
+// full chain give the same key, so only a hook can tell which one ran.
+var onSlowPath func()
 
 // replaceInvalid writes U+FFFD for each byte that is not part of a valid
 // UTF-8 sequence (ranging over a string yields one U+FFFD per such byte).
