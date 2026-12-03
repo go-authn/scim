@@ -26,15 +26,24 @@ type entry struct {
 	to   string
 }
 
-func main() {
-	if len(os.Args) != 3 {
+var (
+	osExit       = os.Exit
+	formatSource = format.Source // a seam: the generated text is always valid Go, so only a test can fail it
+)
+
+func main() { osExit(realMain(os.Args[1:])) }
+
+// realMain returns the exit status: 2 for usage, 1 for a failed run.
+func realMain(args []string) int {
+	if len(args) != 2 {
 		fmt.Fprintln(os.Stderr, "usage: gencasefold CaseFolding.txt out.go")
-		os.Exit(2)
+		return 2
 	}
-	if err := run(os.Args[1], os.Args[2]); err != nil {
+	if err := run(args[0], args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, "gencasefold:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(in, out string) error {
@@ -89,7 +98,7 @@ func run(in, out string) error {
 		fmt.Fprintf(&buf, "\t{0x%04X, %s},\n", e.from, strconv.Quote(e.to))
 	}
 	buf.WriteString("}\n")
-	src, err := format.Source(buf.Bytes())
+	src, err := formatSource(buf.Bytes())
 	if err != nil {
 		return err
 	}
