@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -64,14 +64,18 @@ func NewMemory() *Memory {
 	return &Memory{users: map[string]User{}, groups: map[string]Group{}, names: map[string]string{}}
 }
 
-// foldKey maps a userName to a string that is equal for two names exactly
-// when strings.EqualFold says they are equal: each rune becomes the smallest
-// rune of its unicode.SimpleFold orbit (EqualFold's own equivalence; invalid
-// bytes all decode to U+FFFD there and here). ASCII names, the common case,
-// are upper-cased: for ASCII letters the orbit minimum is the capital.
+// foldKey maps a userName to its compatibility caseless key (Unicode 3.13
+// D145): two names have one key exactly when they are compatibility caselessly
+// equal. D145 is the definition of uniqueness here. It is NOT a superset of
+// strings.EqualFold: NFD reorders marks (U+0345 goes after U+0301), so
+// "a"+U+0345+U+0301 and "a"+U+0399+U+0301 are EqualFold-equal yet have
+// different keys, and the key follows D145 (TestFoldKeyEqualFoldDiffers). ASCII
+// names, the common case, are lower-cased: full case folding of an ASCII
+// letter is its lower-case letter and NFD and NFKD leave ASCII alone, so the
+// fast path gives the key of the slow path (TestFoldKeyASCIIFastPathIsSlowPath).
 //
-// The name is first put in NFKC (UAX #15), so that spellings a person reads as
-// one name -- a fullwidth "ａlice" and "alice", "ﬁ" and "fi" -- share one key.
+// Spellings a person reads as one name -- a fullwidth "ａlice" and "alice",
+// "ﬁ" and "fi", "ᾳ" and "αι" -- share one key.
 // RFC 7643 §4.1.1 only says userName MUST be unique and "is case insensitive";
 // it names no normalisation, so this is the service provider's policy, and
 // the server refuses the characters that NFKC cannot make comparable
@@ -85,17 +89,102 @@ func foldKey(s string) string {
 		}
 	}
 	if ascii {
-		return strings.ToUpper(s)
+		return strings.ToLower(s)
 	}
+	// Compatibility caseless matching, Unicode 3.13 D145, exactly:
+	// NFKD(toCasefold(NFKD(toCasefold(NFD(X))))). toCasefold is FULL case
+	// folding (CaseFolding.txt, status C+F: "ᾳ" folds to "αι", "ß" to "ss"),
+	// from the generated table below (pinned to the file by
+	// TestCaseFoldTable). Both folds and both decompositions are
+	// needed: U+0345 ("ͅ") and the characters that decompose to it, or whose
+	// fold produces a mark, change what the NEXT normalisation reorders, so a
+	// shorter chain misses spellings (ᾴ and Ά+U+0345). D145 as written is a
+	// total function of the NFD-equivalence class and of nothing else, so no
+	// fixed-point loop is needed; TestFoldKeyExhaustive asserts that the key is
+	// a fixed point for every code point and every spelling.
+	//
+	// The key is in NFKD, not NFKC: D145 compares NFKD strings, and a
+	// recomposed string would be one more place for two spellings to part.
+	// Bytes that are not UTF-8 count as U+FFFD each, as in strings.EqualFold.
+	if onSlowPath != nil {
+		onSlowPath()
+	}
+	if !utf8.ValidString(s) {
+		s = replaceInvalid(s)
+	}
+	return norm.NFKD.String(caseFold(norm.NFKD.String(caseFold(norm.NFD.String(s)))))
+}
+
+// onSlowPath is a test seam, nil in production: the ASCII fast path and the
+// full chain give the same key, so only a hook can tell which one ran.
+var onSlowPath func()
+
+// replaceInvalid writes U+FFFD for each byte that is not part of a valid
+// UTF-8 sequence (ranging over a string yields one U+FFFD per such byte).
+func replaceInvalid(s string) string {
 	var b strings.Builder
-	for _, r := range norm.NFKC.String(s) {
-		low := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			low = min(low, f)
-		}
-		b.WriteRune(low)
+	b.Grow(len(s) + 8)
+	for _, r := range s {
+		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+//go:generate go run ./internal/gencasefold testdata/CaseFolding.txt casefold_table.go
+
+// caseFold is toCasefold, full case folding: every character with a C or F
+// mapping in CaseFolding.txt is replaced by it (casefold_table.go, generated).
+// golang.org/x/text/cases.Fold is not used: it maps Cherokee to lower case
+// where CaseFolding.txt maps it to upper case. A string with nothing to fold is
+// returned as it is.
+func caseFold(s string) string {
+	i := 0
+	for ; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			break
+		}
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			return caseFoldFrom(s, i)
+		}
+	}
+	for j, r := range s[i:] {
+		if _, ok := foldOf(r); ok {
+			return caseFoldFrom(s, i+j)
+		}
+	}
+	return s
+}
+
+// caseFoldFrom folds s, of which s[:i] needs no folding.
+func caseFoldFrom(s string, i int) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteString(s[:i])
+	for _, r := range s[i:] {
+		if to, ok := foldOf(r); ok {
+			b.WriteString(to)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// foldOf is the C or F mapping of r.
+func foldOf(r rune) (string, bool) {
+	lo, hi := 0, len(caseFoldTable)
+	for lo < hi {
+		m := int(uint(lo+hi) >> 1)
+		if caseFoldTable[m].from < r {
+			lo = m + 1
+		} else {
+			hi = m
+		}
+	}
+	if lo < len(caseFoldTable) && caseFoldTable[lo].from == r {
+		return caseFoldTable[lo].to, true
+	}
+	return "", false
 }
 
 // userNameTaken reports whether another user than except has the name.
@@ -215,7 +304,7 @@ func (m *Memory) ListUsers(_ context.Context, f *Filter) ([]User, error) {
 		var out []User
 		wantKey := ""
 		if attr == "username" {
-			wantKey = foldKey(want) // a superset of EqualFold: the Server filters exactly after
+			wantKey = foldKey(want) // the key also unifies compatibility-equivalent spellings (D145), which EqualFold keeps apart; the Server filters after
 		}
 		for _, u := range m.users {
 			if attr == "username" && foldKey(u.UserName) == wantKey ||

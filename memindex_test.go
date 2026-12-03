@@ -10,10 +10,12 @@ import (
 )
 
 // scanTaken is the old O(N) implementation of userNameTaken, kept as the
-// oracle for the index.
-func scanTaken(m *Memory, name, except string) bool {
+// oracle for the index. It applies the specification itself (D145, from
+// CaseFolding.txt: specEqual in foldkey_test.go), sharing no case folding with
+// foldKey.
+func scanTaken(t testing.TB, m *Memory, name, except string) bool {
 	for id, u := range m.users {
-		if id != except && strings.EqualFold(u.UserName, name) {
+		if id != except && specEqual(t, u.UserName, name) {
 			return true
 		}
 	}
@@ -35,10 +37,13 @@ func checkIndex(t *testing.T, m *Memory) {
 
 // foldAlphabet: ASCII, the letters whose case orbits have more than two
 // members (k/K/Kelvin sign, s/S/long s, the sigmas, the Dz digraphs,
-// micro/Mu), dotted and dotless i, a multi-byte letter and invalid bytes.
-var foldAlphabet = []string{"a", "A", "k", "K", "K", "s", "S", "ſ", "σ", "ς", "Σ",
+// micro/Mu), dotted and dotless i, a multi-byte letter, invalid bytes, and the
+// iota-subscript family with its combining marks.
+var foldAlphabet = []string{"a", "A", "k", "K", "K", "s", "S", "ſ", "σ", "ς", "Σ",
 	"Ǆ", "ǅ", "ǆ", "µ", "μ", "Μ", "i", "I", "İ", "ı", "é", "É",
-	"-", "@", "1", "\xff", "\xfe", "ß", "ẞ"}
+	"-", "@", "1", "\xff", "\xfe", "ß", "ẞ",
+	"ẘ", "w", "W", "̊", "⁰", "0",
+	"ᾳ", "α", "ι", "Ι", "ᾼ", "Α", "ͅ", "ά", "Ά", "ᾴ", "̇"}
 
 func TestFoldKeyMatchesEqualFold(t *testing.T) {
 	var all []string
@@ -53,25 +58,46 @@ func TestFoldKeyMatchesEqualFold(t *testing.T) {
 		}
 	}
 	gen("", 2)
+	short := append([]string{""}, foldAlphabet...)
 	for _, a := range all {
-		for _, b := range all {
-			if (foldKey(a) == foldKey(b)) != strings.EqualFold(a, b) {
-				t.Fatalf("%q vs %q: foldKey equal %v, EqualFold %v", a, b, foldKey(a) == foldKey(b), strings.EqualFold(a, b))
-			}
+		checkOne(t, a)
+		for _, b := range short {
+			checkFold(t, a, b)
+			checkFold(t, b, a)
 		}
+	}
+	t.Logf("%d names, %d pairs", len(all), 2*len(all)*len(short))
+}
+
+// TestFoldKeyAllocations: the ASCII shortcut costs one allocation at most.
+func TestFoldKeyAllocations(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { _ = foldKey("alice.Smith") }); n > 1 {
+		t.Fatalf("foldKey on an ASCII name: %v allocations, want at most 1", n)
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = foldKey("ａlice.Smith") }); n > 8 {
+		t.Fatalf("foldKey on a non-ASCII name: %v allocations", n)
 	}
 }
 
-func FuzzFoldKey(f *testing.F) {
-	f.Add("User", "uSER")
-	f.Add("K", "K")
-	f.Add("\xff", "\xfe")
-	f.Add("ς", "Σ")
-	f.Fuzz(func(t *testing.T, a, b string) {
-		if (foldKey(a) == foldKey(b)) != strings.EqualFold(a, b) {
-			t.Fatalf("%q vs %q", a, b)
-		}
-	})
+// TestFoldKeyTakesTheASCIIFastPath: an ASCII name never reaches the full
+// chain, any other name does (the two give the same key for ASCII, so the
+// allocation counts cannot tell them apart; the onSlowPath seam can).
+func TestFoldKeyTakesTheASCIIFastPath(t *testing.T) {
+	var hits int
+	onSlowPath = func() { hits++ }
+	defer func() { onSlowPath = nil }()
+	for _, s := range []string{"", "alice", "Alice.Smith", "\x7f"} {
+		foldKey(s)
+	}
+	if hits != 0 {
+		t.Fatalf("ASCII names took the slow path %d times", hits)
+	}
+	for _, s := range []string{"é", "alicé", "ａlice", "a\x80", "\xff"} {
+		foldKey(s)
+	}
+	if hits != 5 {
+		t.Fatalf("non-ASCII names took the slow path %d times, want 5", hits)
+	}
 }
 
 // TestMemoryIndexAgainstScan drives random creates, replaces and deletes and
@@ -94,13 +120,13 @@ func TestMemoryIndexAgainstScan(t *testing.T) {
 		id, n := ids(), name()
 		for _, probe := range []string{n, strings.ToUpper(n), strings.ToLower(n)} {
 			for _, except := range []string{"", id} {
-				if m.userNameTaken(probe, except) != scanTaken(m, probe, except) {
-					t.Fatalf("step %d: %q except %q: index %v, scan %v", step, probe, except, m.userNameTaken(probe, except), scanTaken(m, probe, except))
+				if m.userNameTaken(probe, except) != scanTaken(t, m, probe, except) {
+					t.Fatalf("step %d: %q except %q: index %v, scan %v", step, probe, except, m.userNameTaken(probe, except), scanTaken(t, m, probe, except))
 				}
 			}
 		}
 		_, exists := m.users[id]
-		wantConflict := func(except string) bool { return scanTaken(m, n, except) }
+		wantConflict := func(except string) bool { return scanTaken(t, m, n, except) }
 		switch op := rng.IntN(4); {
 		case op == 0: // create, also over an existing id (the old name is released)
 			want := wantConflict("")
