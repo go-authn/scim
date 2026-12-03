@@ -18,16 +18,24 @@ func TestGeneratedTableIsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(out)
-	want, err := os.ReadFile("../../casefold_table.go")
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := committedTable(t)
 	if !bytes.Equal(got, want) {
 		t.Fatal("casefold_table.go is stale: run go generate")
 	}
 	if !strings.Contains(string(got), `const caseFoldVersion = "17.0.0"`) {
 		t.Fatal("version not read from the header")
 	}
+}
+
+// committedTable reads casefold_table.go with LF line endings: a Windows
+// checkout may have turned them into CRLF (git autocrlf), the generator writes LF.
+func committedTable(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("../../casefold_table.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 }
 
 func write(t *testing.T, body string) string {
@@ -71,8 +79,7 @@ func TestRunRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, _ := os.ReadFile(out)
-	want, _ := os.ReadFile("../../casefold_table.go")
-	if !bytes.Equal(a, want) {
+	if !bytes.Equal(a, committedTable(t)) {
 		t.Fatal("S and T lines changed the table")
 	}
 }
