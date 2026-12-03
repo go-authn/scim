@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,37 @@ func TestFilterUserNameEqFindsWhatPostRefuses(t *testing.T) {
 		if n := listCount(t, s, "userName eq "+strconv.Quote("zzz")); n != 0 {
 			t.Errorf("a name that is not stored matched %d users", n)
 		}
+	}
+}
+
+// ne is the negation of the same comparison: it excludes the D145-equal user
+// and keeps the others.
+func TestFilterUserNameNe(t *testing.T) {
+	s := &Server{Backend: NewMemory()}
+	postUser(s, "ａlice")
+	postUser(s, "bob")
+	if n := listCount(t, s, `userName ne "alice"`); n != 1 {
+		t.Errorf("ne alice: %d users, want 1 (bob)", n)
+	}
+	if n := listCount(t, s, `userName ne "carol"`); n != 2 {
+		t.Errorf("ne carol: %d users, want 2", n)
+	}
+	if n := listCount(t, s, `userName ne "ALICE" and userName ne "bob"`); n != 0 {
+		t.Errorf("ne ALICE and ne bob: %d users, want 0", n)
+	}
+}
+
+// A string comparison never matches a value that is not a string.
+func TestFilterStringOperatorOnANonStringValue(t *testing.T) {
+	s := &Server{Backend: NewMemory()}
+	w := httptest.NewRecorder()
+	body := `{"schemas":["` + UserSchema + `"],"userName":"dora","active":true}`
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/Users", strings.NewReader(body)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST: %d %s", w.Code, w.Body.String())
+	}
+	if n := listCount(t, s, `active co ""`); n != 0 {
+		t.Errorf("a string operator matched a boolean: %d", n)
 	}
 }
 
