@@ -125,6 +125,18 @@ func TestReview19aDistinctUsersListNormally(t *testing.T) {
 	}
 }
 
+// Users with no userName at all share no key: two of them matched by one
+// filter are not a duplicate.
+func TestReview19aUsersWithoutUserNameAreNotDuplicates(t *testing.T) {
+	m := NewMemory()
+	m.users["a"] = User{ID: "a"}
+	m.users["b"] = User{ID: "b"}
+	s := &Server{Backend: m, ErrorLog: func(error) { t.Error("logged") }}
+	if got := listNames(t, s, `userName pr or id pr`); got.code != http.StatusOK || got.total != 2 {
+		t.Errorf("%d with %d accounts, want 200 and 2", got.code, got.total)
+	}
+}
+
 // S3: the stored name's key is computed once per user per request, however
 // many userName clauses the filter has: at most users + literals.
 func TestReview19aStoredKeyComputedOncePerUser(t *testing.T) {
