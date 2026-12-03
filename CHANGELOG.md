@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+- `UserNameKey(string) string`: the one key a `Backend` must use for `userName`
+  uniqueness and for narrowing by `Filter.Equality` (documented on `Backend`
+  and in the README). If a Backend with weaker
+  uniqueness holds two users under one key and a list filter that reads
+  `userName` matches both, the Server refuses with 500 and sends both ids (never
+  the names) to `ErrorLog`: no filter shape answers with a subset, and no rule
+  picks one account for the caller. The stored name's key is computed once per
+  user per request, not once per `userName` clause.
+
+### Fixed
+- Every string operator on the core `userName` (`sw ew co gt ge lt le`, not
+  only `eq`/`ne`) compares `UserNameKey` of both sides, so `ａlice` is found by
+  `sw "a"` as by `eq "alice"`. An extension's `userName` and a `userName` in a
+  value filter keep lower-casing; `urn:ietf:params:scim:schemas:core:2.0:User:userName`
+  is the core attribute.
+- The literal's key is computed once, at parse time, not once per stored user.
+- `filter=userName eq X` compares with the uniqueness key (foldKey, D145), not
+  by lower-casing: a name a POST refuses with 409 (`ａlice` beside `alice`,
+  `ſ` beside `s`) is now found by the filter, so a client that looks a user up
+  before creating it no longer loops on 409. On `Memory`, that filter is one
+  index lookup instead of a key per stored user.
+
 ### Security
 - `userName` uniqueness is Unicode compatibility caseless matching, exactly
   (Unicode 3.13 D145: `NFKD(toCasefold(NFKD(toCasefold(NFD(X)))))`, full case

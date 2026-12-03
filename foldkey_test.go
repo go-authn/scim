@@ -328,15 +328,16 @@ func checkFold(t *testing.T, a, b string) {
 	checkOne(t, a)
 	checkOne(t, b)
 	ka, kb := foldKey(a), foldKey(b)
-	// Rule (1) holds only where NFD does not reorder marks: D145 normalises
-	// before folding and EqualFold does not, so on "a"+U+0345+U+0301 vs
-	// "a"+U+0399+U+0301 they differ and D145 is the definition of uniqueness
-	// (TestFoldKeyEqualFoldDiffers).
-	if norm.NFD.String(a) == a && norm.NFD.String(b) == b && strings.EqualFold(a, b) && ka != kb {
-		t.Fatalf("EqualFold but keys differ: %q %q: %q vs %q", a, b, ka, kb)
-	}
-	if na, nb := norm.NFKD.String(a), norm.NFKD.String(b); norm.NFD.String(a) == a && norm.NFD.String(b) == b && norm.NFKD.String(na) == na && norm.NFKD.String(nb) == nb && utf8.ValidString(na) && utf8.ValidString(nb) && strings.EqualFold(na, nb) && ka != kb {
-		t.Fatalf("EqualFold(NFKD) but keys differ: %q %q: %q vs %q", a, b, ka, kb)
+	// Rule (1) is stated on the NFD and NFKD spellings, not on the raw strings:
+	// D145 normalises before folding and EqualFold does not, so on
+	// "a"+U+0345+U+0301 vs "a"+U+0399+U+0301 the raw strings are EqualFold-equal
+	// and the keys differ, D145 being the definition of uniqueness
+	// (TestFoldKeyEqualFoldDiffers). Applied to the normalised spellings it
+	// needs no restriction on the input, so the whole input space is checked.
+	for _, nf := range []norm.Form{norm.NFD, norm.NFKD} {
+		if na, nb := nf.String(a), nf.String(b); strings.EqualFold(na, nb) && ka != kb {
+			t.Fatalf("EqualFold on the %v spellings but keys differ: %q %q: %q vs %q", nf, a, b, ka, kb)
+		}
 	}
 	if ka == kb && !specEqual(t, a, b) {
 		t.Fatalf("same key %q, not D145-equal: %q %q", ka, a, b)

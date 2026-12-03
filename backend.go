@@ -19,6 +19,14 @@ import (
 // List methods receive the filter, or nil. A Backend may use it to narrow
 // the result (Filter.Equality names the cheap cases), or ignore it: the
 // Server applies the filter exactly to whatever comes back.
+//
+// userName: the Backend MUST use UserNameKey, and only it, both to decide that
+// a userName is taken (ErrConflict) and to narrow a list by a userName
+// Filter.Equality. Plain case-insensitive uniqueness or narrowing disagrees
+// with the Server: a narrowing that drops "ａlice" for the filter
+// userName eq "alice" leaves a name POST refuses (409) unfindable, and a
+// uniqueness that stores both makes one userName eq match two accounts (the
+// Server then refuses the list with a 500 and logs the ids, see Server). A Backend that does not want to compute the key returns everything.
 type Backend interface {
 	CreateUser(ctx context.Context, u User) error
 	// GetUser returns a user with Groups filled in, or ErrNotFound.
@@ -63,6 +71,18 @@ type Memory struct {
 func NewMemory() *Memory {
 	return &Memory{users: map[string]User{}, groups: map[string]Group{}, names: map[string]string{}}
 }
+
+// UserNameKey is the key of a userName: two names are the same name, for
+// uniqueness and for the filter, exactly when their keys are equal. It is the
+// ONLY key a Backend may use for userName uniqueness (ErrConflict) and for
+// narrowing a list by Filter.Equality: a Backend that compares by plain case
+// insensitivity (lower(x) = lower(?), strings.EqualFold) disagrees with the
+// Server, which finds a name POST refused and applies this key to every
+// string operator on userName (sw, ew and co match parts of the key, not whole
+// characters of the name as written: one character may fold to several).
+// Narrow with UserNameKey (an indexed column
+// holding the key) or return everything. See foldKey for the definition.
+func UserNameKey(s string) string { return foldKey(s) }
 
 // foldKey maps a userName to its compatibility caseless key (Unicode 3.13
 // D145): two names have one key exactly when they are compatibility caselessly
@@ -302,13 +322,16 @@ func (m *Memory) ListUsers(_ context.Context, f *Filter) ([]User, error) {
 	defer m.mu.RUnlock()
 	if attr, want, ok := hint(f, "username", "externalid", "id"); ok {
 		var out []User
-		wantKey := ""
 		if attr == "username" {
-			wantKey = foldKey(want) // the key also unifies compatibility-equivalent spellings (D145), which EqualFold keeps apart; the Server filters after
+			// The uniqueness index is keyed by foldKey (D145), the key the filter
+			// compares with (compareOne): one lookup, not a key per user.
+			if id, ok := m.names[foldKey(want)]; ok {
+				out = append(out, m.withGroups(m.users[id]))
+			}
+			return out, nil
 		}
 		for _, u := range m.users {
-			if attr == "username" && foldKey(u.UserName) == wantKey ||
-				attr == "externalid" && u.ExternalID == want || attr == "id" && u.ID == want {
+			if attr == "externalid" && u.ExternalID == want || attr == "id" && u.ID == want {
 				out = append(out, m.withGroups(u))
 			}
 		}

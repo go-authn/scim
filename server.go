@@ -818,8 +818,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 	type hit struct {
 		res resource
 		m   map[string]any // nil until needed
+		key string         // UserNameKey of the userName, when the filter reads it
 	}
 	matched := make([]hit, 0, len(all))
+	readsUserName := f != nil && rt == resourceUser && f.sel["username"]
 	for _, res := range all {
 		if f == nil {
 			matched = append(matched, hit{res: res})
@@ -832,8 +834,36 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 			s.fail(w, err)
 			return
 		}
+		// One key per user per request, whatever the number of userName
+		// clauses: the comparisons and the uniqueness check below share it.
+		var key string
+		if readsUserName {
+			if name, ok := lookup(m, "username").(string); ok {
+				key = UserNameKey(name)
+				m[userNameKeyField] = key
+			}
+		}
 		if f.Match(m) {
-			matched = append(matched, hit{res: res})
+			matched = append(matched, hit{res: res, key: key})
+		}
+	}
+	// userName is unique by UserNameKey. A Backend whose uniqueness is weaker
+	// (plain case insensitivity) can hold two accounts under one key, and no
+	// rule for picking one is safe: the Server cannot know which the caller
+	// means. A match that holds two refuses, whatever the filter's shape, and
+	// never answers with a subset. The log names the ids, never the names.
+	if readsUserName && len(matched) > 1 {
+		seen := make(map[string]string, len(matched))
+		for _, h := range matched {
+			if h.key == "" {
+				continue
+			}
+			id := h.res.(*User).ID
+			if other, dup := seen[h.key]; dup {
+				s.fail(w, fmt.Errorf("scim: the Backend holds users %s and %s under one userName key", other, id))
+				return
+			}
+			seen[h.key] = id
 		}
 	}
 	out := listResponse{Schemas: []string{ListResponse}, TotalResults: len(matched), StartIndex: start, Resources: []map[string]any{}}
