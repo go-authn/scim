@@ -43,7 +43,8 @@ func (f *Filter) Match(resource map[string]any) bool { return f.root.match(resou
 
 // Equality reports whether the filter is a single `attr eq "value"` on a
 // top-level attribute, so that a Backend can answer it from an index
-// (userName, externalId, displayName). attr is lower-cased.
+// (userName, externalId, displayName). attr is lower-cased. For userName the
+// Backend must narrow with UserNameKey, never by plain case insensitivity.
 func (f *Filter) Equality() (attr, value string, ok bool) {
 	c, isCmp := f.root.(*compare)
 	if !isCmp || c.op != "eq" || c.path.urn != "" || c.path.sub != "" {
@@ -79,6 +80,11 @@ type compare struct {
 	path  attrPath
 	op    string
 	value any // string, float64, bool or nil
+	// fold: the attribute is the core userName, compared by UserNameKey (every
+	// string operator, on both sides). key is UserNameKey(value), computed once
+	// at parse time, not once per resource.
+	fold bool
+	key  string
 }
 
 type valueFilter struct {
@@ -117,14 +123,14 @@ func (n *compare) match(m map[string]any) bool {
 	}
 	if n.op == "ne" {
 		for _, v := range vs {
-			if compareOne(v, "eq", n.value, caseExact(n.path), isUserName(n.path)) {
+			if compareOne(v, "eq", n.value, caseExact(n.path), n.fold, n.key) {
 				return false
 			}
 		}
 		return true
 	}
 	for _, v := range vs {
-		if compareOne(v, n.op, n.value, caseExact(n.path), isUserName(n.path)) {
+		if compareOne(v, n.op, n.value, caseExact(n.path), n.fold, n.key) {
 			return true
 		}
 	}
@@ -250,24 +256,30 @@ func caseExact(p attrPath) bool {
 	return p.sub == "$ref"
 }
 
-// isUserName: the attribute whose uniqueness is the foldKey (D145) key.
-func isUserName(p attrPath) bool { return p.attr == "username" && p.sub == "" }
+// isCoreUserName: the attribute whose uniqueness is the UserNameKey: the
+// top-level userName of the User schema, plain or qualified with the core
+// schema URN (parseAttrPath drops that URN; an extension's URN stays in
+// p.urn). A userName inside a value filter is some other attribute: inValue.
+func isCoreUserName(p attrPath, inValue bool) bool {
+	return !inValue && p.urn == "" && p.attr == "username" && p.sub == ""
+}
 
-// compareOne compares one value. On userName, eq is the uniqueness key
-// (foldKey): a name POST refuses with 409 is found by the filter, so a client
-// that looks a user up before creating it does not loop on 409. Other
-// attributes are case-insensitive by simple lower-casing.
-func compareOne(v any, op string, want any, exact, key bool) bool {
+// compareOne compares one value. On userName every string operator works on
+// UserNameKey of both sides (key is the literal's, computed once): a name POST
+// refuses with 409 is found by eq, and sw, ew, co and the orderings agree with
+// eq about what the name is, so a client that looks a user up before creating
+// it does not loop on 409. Other attributes are case-insensitive by simple
+// lower-casing.
+func compareOne(v any, op string, want any, exact, fold bool, key string) bool {
 	switch w := want.(type) {
 	case string:
 		s, ok := v.(string)
 		if !ok {
 			return false
 		}
-		if key && op == "eq" {
-			return foldKey(s) == foldKey(w)
-		}
-		if !exact {
+		if fold {
+			s, w = foldKey(s), key
+		} else if !exact {
 			s, w = strings.ToLower(s), strings.ToLower(w)
 		}
 		switch op {
@@ -599,7 +611,11 @@ func (p *parser) atom(inValue bool) (node, error) {
 			return nil, badRequest("invalidFilter", "%s cannot compare a number", op)
 		}
 	}
-	return &compare{path: path, op: op, value: value}, nil
+	c := &compare{path: path, op: op, value: value}
+	if s, ok := value.(string); ok && isCoreUserName(path, inValue) {
+		c.fold, c.key = true, UserNameKey(s)
+	}
+	return c, nil
 }
 
 // parseAttrPath reads [URI ":"] ATTRNAME ["." subAttr].

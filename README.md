@@ -70,6 +70,16 @@ filter — `Filter.Equality()` names the cheap case, `userName eq "…"` — or
 return everything: the Server applies the filter exactly to what comes back.
 `NewMemory()` is the reference implementation.
 
+`userName` has one key, `scim.UserNameKey(s)` (Unicode compatibility caseless
+matching, D145): two names are one name exactly when their keys are equal. A
+Backend MUST use it, and only it, to decide that a `userName` is taken
+(`ErrConflict`) and to narrow a list by `Filter.Equality()` on `userName`;
+plain case insensitivity (`lower(x) = lower(?)`, `strings.EqualFold`) disagrees
+with the Server: it leaves a name that POST refuses with 409 unfindable, or
+stores two accounts for one `userName eq` (the Server then answers only the
+oldest). Every string operator on `userName` (`eq ne sw ew co gt ge lt le`)
+compares the keys of both sides; other attributes are lower-cased.
+
 A Backend may also implement `ConditionalDeleter` (`DeleteUserIf` and
 `DeleteGroupIf`, delete only at the given version). `DELETE` with `If-Match`
 then uses it, so a write landing between the version check and the delete is

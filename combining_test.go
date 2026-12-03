@@ -28,7 +28,7 @@ func TestFoldKeyEqualFoldDiffers(t *testing.T) {
 		if specEqual(t, a, b) {
 			t.Errorf("%q %q: the D145 oracle says equal", a, b)
 		}
-		checkFold(t, a, b) // rule (1) is skipped here, the others hold
+		checkFold(t, a, b) // all four rules hold: (1) is stated on the NFD/NFKD spellings, not the raw strings
 	}
 }
 

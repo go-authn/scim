@@ -98,15 +98,19 @@ func TestFilterStringOperatorOnANonStringValue(t *testing.T) {
 	}
 }
 
-// Other operators keep simple lower-casing: no uniqueness rule rests on them.
-func TestFilterOtherOperatorsStayLowerCase(t *testing.T) {
+// Attributes other than userName keep simple lower-casing: no uniqueness rule
+// rests on them. (userName's own operators: TestFilterUserNameEveryOperatorUsesTheKey.)
+func TestFilterOtherAttributesStayLowerCase(t *testing.T) {
 	s := &Server{Backend: NewMemory()}
 	postUser(s, "Alice")
 	if n := listCount(t, s, `userName sw "ali"`); n != 1 {
 		t.Errorf("sw: %d", n)
 	}
-	if n := listCount(t, s, "userName co \"ａ\""); n != 0 {
-		t.Errorf("co is not compatibility-folded: %d", n)
+	if n := listCount(t, s, "userName co \"ａ\""); n != 1 {
+		t.Errorf("co on userName uses the key: %d, want 1", n)
+	}
+	if n := listCount(t, s, "displayName co \"ａ\""); n != 0 {
+		t.Errorf("co on another attribute is not compatibility-folded: %d", n)
 	}
 }
 

@@ -836,6 +836,20 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 			matched = append(matched, hit{res: res})
 		}
 	}
+	// userName is unique by UserNameKey, so one `userName eq` finds at most one
+	// account. A Backend whose uniqueness is weaker (plain case insensitivity)
+	// can hold two; answering both would let a client link an identity to the
+	// wrong one, so only the oldest is returned (ties: the lowest id).
+	if f != nil && rt == resourceUser && len(matched) > 1 && isUserNameEq(f) {
+		best := 0
+		for i := 1; i < len(matched); i++ {
+			a, b := matched[i].res.(*User), matched[best].res.(*User)
+			if a.Meta.Created.Before(b.Meta.Created) || a.Meta.Created.Equal(b.Meta.Created) && a.ID < b.ID {
+				best = i
+			}
+		}
+		matched = matched[best : best+1]
+	}
 	out := listResponse{Schemas: []string{ListResponse}, TotalResults: len(matched), StartIndex: start, Resources: []map[string]any{}}
 	if start <= len(matched) {
 		end := min(start-1+count, len(matched))
@@ -852,6 +866,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 	}
 	out.ItemsPerPage = len(out.Resources)
 	writeJSON(w, http.StatusOK, out)
+}
+
+func isUserNameEq(f *Filter) bool {
+	attr, _, ok := f.Equality()
+	return ok && attr == "username"
 }
 
 // project applies attributes / excludedAttributes (RFC 7644 §3.9). id and
