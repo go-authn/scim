@@ -1,50 +1,9 @@
 package scim
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"testing"
-	"time"
 )
-
-// A Backend with weaker uniqueness can hold two accounts for one key: the
-// Server answers one userName eq with the oldest (ties: the lowest id).
-func TestServerUserNameEqReturnsTheOldestOfTwo(t *testing.T) {
-	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		name     string
-		ida, idb string
-		ta, tb   time.Time
-		wantID   string
-	}{
-		{"older wins over lower id", "a", "b", t0.Add(time.Hour), t0, "b"},
-		{"older wins, other order", "b", "a", t0, t0.Add(time.Hour), "b"},
-		{"tie: lowest id", "b", "a", t0, t0, "a"},
-		{"tie: lowest id, other order", "a", "b", t0, t0, "a"},
-	} {
-		m := NewMemory()
-		for _, u := range []User{
-			{ID: c.ida, UserName: "ａlice", Meta: Meta{Created: c.ta}},
-			{ID: c.idb, UserName: "alice", Meta: Meta{Created: c.tb}},
-		} {
-			m.users[u.ID] = u
-		}
-		s := &Server{Backend: lowerUnique{m}}
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/Users?filter="+url.QueryEscape(`userName eq "alice"`), nil))
-		var r struct {
-			Resources []struct {
-				ID string `json:"id"`
-			}
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || len(r.Resources) != 1 || r.Resources[0].ID != c.wantID {
-			t.Errorf("%s: %s, want only %s", c.name, w.Body.String(), c.wantID)
-		}
-	}
-}
 
 // Every string operator on userName works on UserNameKey of both sides, for
 // the 10 pairs of filterPairs (stored p[0], looked up p[1], one key).
@@ -145,5 +104,27 @@ func TestFilterLiteralKeyComputedOncePerNode(t *testing.T) {
 	}
 	if slow != 0 {
 		t.Errorf("matching 100 users computed %d keys of the literal, want 0", slow)
+	}
+}
+
+// A key handed to Match through userNameKeyField is used instead of computing
+// one: the stored name's key costs nothing per clause.
+func TestFilterMatchUsesTheCachedStoredKey(t *testing.T) {
+	f, err := ParseFilter(`userName eq "alice" and userName sw "a" and userName ne "bob"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := 0
+	onSlowPath = func() { slow++ }
+	defer func() { onSlowPath = nil }()
+	res := map[string]any{"userName": "ａlice"}
+	if !f.Match(res) || slow != 3 {
+		t.Fatalf("without a cached key: %d keys for 3 clauses, want 3", slow)
+	}
+	slow = 0
+	res[userNameKeyField] = UserNameKey("ａlice")
+	slow = 0
+	if !f.Match(res) || slow != 0 {
+		t.Errorf("with a cached key: %d keys, want 0", slow)
 	}
 }

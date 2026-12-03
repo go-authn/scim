@@ -76,8 +76,9 @@ Backend MUST use it, and only it, to decide that a `userName` is taken
 (`ErrConflict`) and to narrow a list by `Filter.Equality()` on `userName`;
 plain case insensitivity (`lower(x) = lower(?)`, `strings.EqualFold`) disagrees
 with the Server: it leaves a name that POST refuses with 409 unfindable, or
-stores two accounts for one `userName eq` (the Server then answers only the
-oldest). Every string operator on `userName` (`eq ne sw ew co gt ge lt le`)
+stores two accounts under one key: a list whose filter reads `userName` and
+whose matches include two of them is refused with 500 (`ErrorLog` gets both
+ids, never the names), never answered with one of them. Every string operator on `userName` (`eq ne sw ew co gt ge lt le`)
 compares the keys of both sides; other attributes are lower-cased.
 
 A Backend may also implement `ConditionalDeleter` (`DeleteUserIf` and

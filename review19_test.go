@@ -77,17 +77,18 @@ func (b lowerUnique) ListUsers(ctx context.Context, _ *Filter) ([]User, error) {
 	return out, nil
 }
 
-// R2: on such a Backend the filter now answers with TWO accounts for one
-// userName eq: an IdP that links on that lookup picks one of two identities.
-func TestReview19EqReturnsTwoAccountsOnACaseInsensitiveBackend(t *testing.T) {
+// R2: on such a Backend one userName eq must not answer with two identities
+// (an IdP that links on that lookup would pick one): it refuses, see
+// TestReview19aRefusesTwoAccountsUnderOneKey.
+func TestReview19EqRefusesOnACaseInsensitiveBackend(t *testing.T) {
 	s := &Server{Backend: lowerUnique{NewMemory()}}
 	for _, n := range []string{"ａlice", "alice"} {
 		if code, body := postUser(s, n); code != http.StatusCreated {
 			t.Fatalf("POST %q: %d %s", n, code, body)
 		}
 	}
-	if n := listCount(t, s, `userName eq "alice"`); n != 1 {
-		t.Errorf("userName eq on a unique attribute returned %d accounts, want 1", n)
+	if got := listNames(t, s, `userName eq "alice"`); got.code != http.StatusInternalServerError {
+		t.Errorf("userName eq on a unique attribute: %d with %d accounts, want 500", got.code, got.total)
 	}
 }
 

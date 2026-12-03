@@ -26,8 +26,7 @@ import (
 // with the Server: a narrowing that drops "ａlice" for the filter
 // userName eq "alice" leaves a name POST refuses (409) unfindable, and a
 // uniqueness that stores both makes one userName eq match two accounts (the
-// Server then returns only the oldest, as a contract violation it cannot
-// repair). A Backend that does not want to compute the key returns everything.
+// Server then refuses the list with a 500 and logs the ids, see Server). A Backend that does not want to compute the key returns everything.
 type Backend interface {
 	CreateUser(ctx context.Context, u User) error
 	// GetUser returns a user with Groups filled in, or ErrNotFound.

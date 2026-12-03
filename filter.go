@@ -110,8 +110,17 @@ func (n *present) match(m map[string]any) bool {
 	return false
 }
 
+// userNameKeyField names, in the map a Match reads, the UserNameKey of its
+// userName when the caller already has it (the Server computes it once per
+// user per request). The name cannot be an attribute (it starts with NUL).
+const userNameKeyField = "\x00userNameKey"
+
 func (n *compare) match(m map[string]any) bool {
 	vs := values(m, n.path)
+	skey := ""
+	if n.fold {
+		skey, _ = m[userNameKeyField].(string)
+	}
 	if n.value == nil {
 		found := false
 		for _, v := range vs {
@@ -123,14 +132,14 @@ func (n *compare) match(m map[string]any) bool {
 	}
 	if n.op == "ne" {
 		for _, v := range vs {
-			if compareOne(v, "eq", n.value, caseExact(n.path), n.fold, n.key) {
+			if compareOne(v, "eq", n.value, caseExact(n.path), n.fold, n.key, skey) {
 				return false
 			}
 		}
 		return true
 	}
 	for _, v := range vs {
-		if compareOne(v, n.op, n.value, caseExact(n.path), n.fold, n.key) {
+		if compareOne(v, n.op, n.value, caseExact(n.path), n.fold, n.key, skey) {
 			return true
 		}
 	}
@@ -270,7 +279,8 @@ func isCoreUserName(p attrPath, inValue bool) bool {
 // eq about what the name is, so a client that looks a user up before creating
 // it does not loop on 409. Other attributes are case-insensitive by simple
 // lower-casing.
-func compareOne(v any, op string, want any, exact, fold bool, key string) bool {
+// skey is the stored value's key when the caller has it ("" to compute it).
+func compareOne(v any, op string, want any, exact, fold bool, key, skey string) bool {
 	switch w := want.(type) {
 	case string:
 		s, ok := v.(string)
@@ -278,7 +288,10 @@ func compareOne(v any, op string, want any, exact, fold bool, key string) bool {
 			return false
 		}
 		if fold {
-			s, w = foldKey(s), key
+			if skey == "" {
+				skey = foldKey(s)
+			}
+			s, w = skey, key
 		} else if !exact {
 			s, w = strings.ToLower(s), strings.ToLower(w)
 		}

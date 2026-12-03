@@ -818,8 +818,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 	type hit struct {
 		res resource
 		m   map[string]any // nil until needed
+		key string         // UserNameKey of the userName, when the filter reads it
 	}
 	matched := make([]hit, 0, len(all))
+	readsUserName := f != nil && rt == resourceUser && f.sel["username"]
 	for _, res := range all {
 		if f == nil {
 			matched = append(matched, hit{res: res})
@@ -832,23 +834,37 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 			s.fail(w, err)
 			return
 		}
-		if f.Match(m) {
-			matched = append(matched, hit{res: res})
-		}
-	}
-	// userName is unique by UserNameKey, so one `userName eq` finds at most one
-	// account. A Backend whose uniqueness is weaker (plain case insensitivity)
-	// can hold two; answering both would let a client link an identity to the
-	// wrong one, so only the oldest is returned (ties: the lowest id).
-	if f != nil && rt == resourceUser && len(matched) > 1 && isUserNameEq(f) {
-		best := 0
-		for i := 1; i < len(matched); i++ {
-			a, b := matched[i].res.(*User), matched[best].res.(*User)
-			if a.Meta.Created.Before(b.Meta.Created) || a.Meta.Created.Equal(b.Meta.Created) && a.ID < b.ID {
-				best = i
+		// One key per user per request, whatever the number of userName
+		// clauses: the comparisons and the uniqueness check below share it.
+		var key string
+		if readsUserName {
+			if name, ok := lookup(m, "username").(string); ok {
+				key = UserNameKey(name)
+				m[userNameKeyField] = key
 			}
 		}
-		matched = matched[best : best+1]
+		if f.Match(m) {
+			matched = append(matched, hit{res: res, key: key})
+		}
+	}
+	// userName is unique by UserNameKey. A Backend whose uniqueness is weaker
+	// (plain case insensitivity) can hold two accounts under one key, and no
+	// rule for picking one is safe: the Server cannot know which the caller
+	// means. A match that holds two refuses, whatever the filter's shape, and
+	// never answers with a subset. The log names the ids, never the names.
+	if readsUserName && len(matched) > 1 {
+		seen := make(map[string]string, len(matched))
+		for _, h := range matched {
+			if h.key == "" {
+				continue
+			}
+			id := h.res.(*User).ID
+			if other, dup := seen[h.key]; dup {
+				s.fail(w, fmt.Errorf("scim: the Backend holds users %s and %s under one userName key", other, id))
+				return
+			}
+			seen[h.key] = id
+		}
 	}
 	out := listResponse{Schemas: []string{ListResponse}, TotalResults: len(matched), StartIndex: start, Resources: []map[string]any{}}
 	if start <= len(matched) {
@@ -866,11 +882,6 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, rt resourceType, q
 	}
 	out.ItemsPerPage = len(out.Resources)
 	writeJSON(w, http.StatusOK, out)
-}
-
-func isUserNameEq(f *Filter) bool {
-	attr, _, ok := f.Equality()
-	return ok && attr == "username"
 }
 
 // project applies attributes / excludedAttributes (RFC 7644 §3.9). id and

@@ -5,8 +5,12 @@
 ### Added
 - `UserNameKey(string) string`: the one key a `Backend` must use for `userName`
   uniqueness and for narrowing by `Filter.Equality` (documented on `Backend`
-  and in the README). The Server answers a `userName eq` with the oldest
-  account if a Backend with weaker uniqueness holds two for one key.
+  and in the README). If a Backend with weaker
+  uniqueness holds two users under one key and a list filter that reads
+  `userName` matches both, the Server refuses with 500 and sends both ids (never
+  the names) to `ErrorLog`: no filter shape answers with a subset, and no rule
+  picks one account for the caller. The stored name's key is computed once per
+  user per request, not once per `userName` clause.
 
 ### Fixed
 - Every string operator on the core `userName` (`sw ew co gt ge lt le`, not
