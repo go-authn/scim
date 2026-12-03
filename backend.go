@@ -302,13 +302,16 @@ func (m *Memory) ListUsers(_ context.Context, f *Filter) ([]User, error) {
 	defer m.mu.RUnlock()
 	if attr, want, ok := hint(f, "username", "externalid", "id"); ok {
 		var out []User
-		wantKey := ""
 		if attr == "username" {
-			wantKey = foldKey(want) // the key also unifies compatibility-equivalent spellings (D145), which EqualFold keeps apart; the Server filters after
+			// The uniqueness index is keyed by foldKey (D145), the key the filter
+			// compares with (compareOne): one lookup, not a key per user.
+			if id, ok := m.names[foldKey(want)]; ok {
+				out = append(out, m.withGroups(m.users[id]))
+			}
+			return out, nil
 		}
 		for _, u := range m.users {
-			if attr == "username" && foldKey(u.UserName) == wantKey ||
-				attr == "externalid" && u.ExternalID == want || attr == "id" && u.ID == want {
+			if attr == "externalid" && u.ExternalID == want || attr == "id" && u.ID == want {
 				out = append(out, m.withGroups(u))
 			}
 		}

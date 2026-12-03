@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+- `filter=userName eq X` compares with the uniqueness key (foldKey, D145), not
+  by lower-casing: a name a POST refuses with 409 (`ａlice` beside `alice`,
+  `ſ` beside `s`) is now found by the filter, so a client that looks a user up
+  before creating it no longer loops on 409. On `Memory`, that filter is one
+  index lookup instead of a key per stored user.
+
 ### Security
 - `userName` uniqueness is Unicode compatibility caseless matching, exactly
   (Unicode 3.13 D145: `NFKD(toCasefold(NFKD(toCasefold(NFD(X)))))`, full case

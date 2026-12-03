@@ -117,14 +117,14 @@ func (n *compare) match(m map[string]any) bool {
 	}
 	if n.op == "ne" {
 		for _, v := range vs {
-			if compareOne(v, "eq", n.value, caseExact(n.path)) {
+			if compareOne(v, "eq", n.value, caseExact(n.path), isUserName(n.path)) {
 				return false
 			}
 		}
 		return true
 	}
 	for _, v := range vs {
-		if compareOne(v, n.op, n.value, caseExact(n.path)) {
+		if compareOne(v, n.op, n.value, caseExact(n.path), isUserName(n.path)) {
 			return true
 		}
 	}
@@ -250,12 +250,22 @@ func caseExact(p attrPath) bool {
 	return p.sub == "$ref"
 }
 
-func compareOne(v any, op string, want any, exact bool) bool {
+// isUserName: the attribute whose uniqueness is the foldKey (D145) key.
+func isUserName(p attrPath) bool { return p.attr == "username" && p.sub == "" }
+
+// compareOne compares one value. On userName, eq is the uniqueness key
+// (foldKey): a name POST refuses with 409 is found by the filter, so a client
+// that looks a user up before creating it does not loop on 409. Other
+// attributes are case-insensitive by simple lower-casing.
+func compareOne(v any, op string, want any, exact, key bool) bool {
 	switch w := want.(type) {
 	case string:
 		s, ok := v.(string)
 		if !ok {
 			return false
+		}
+		if key && op == "eq" {
+			return foldKey(s) == foldKey(w)
 		}
 		if !exact {
 			s, w = strings.ToLower(s), strings.ToLower(w)
