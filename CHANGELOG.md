@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- `userName` uniqueness is Unicode compatibility caseless matching, exactly
+  (Unicode 3.13 D145: `NFKD(toCasefold(NFKD(toCasefold(NFD(X)))))`, full case
+  folding from CaseFolding.txt). Before, the key was NFKC plus simple case
+  folding, so `ᾳ` and `αι`, `ᾼ` and `ΑΙ`, `İ` and `i`+U+0307, `ᾴ` and
+  `Ά`+U+0345, and every iota-subscript (U+0345) pair were distinct users, and
+  so were `ß` and `ss`. A custom `Backend` should use the same definition.
+
 ## v0.4.0
 
 ### Security
