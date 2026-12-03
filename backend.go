@@ -66,7 +66,10 @@ func NewMemory() *Memory {
 
 // foldKey maps a userName to its compatibility caseless key (Unicode 3.13
 // D145): two names have one key exactly when they are compatibility caselessly
-// equal. That includes everything strings.EqualFold equates (and more). ASCII
+// equal. D145 is the definition of uniqueness here. It is NOT a superset of
+// strings.EqualFold: NFD reorders marks (U+0345 goes after U+0301), so
+// "a"+U+0345+U+0301 and "a"+U+0399+U+0301 are EqualFold-equal yet have
+// different keys, and the key follows D145 (TestFoldKeyEqualFoldDiffers). ASCII
 // names, the common case, are lower-cased: full case folding of an ASCII
 // letter is its lower-case letter and NFD and NFKD leave ASCII alone, so the
 // fast path gives the key of the slow path (TestFoldKeyASCIIFastPathIsSlowPath).

@@ -325,18 +325,17 @@ func FuzzFoldKey(f *testing.F) {
 // points. A constant foldKey fails (2).
 func checkFold(t *testing.T, a, b string) {
 	t.Helper()
-	// validUserName refuses a first rune that is a combining mark; there D145
-	// and EqualFold disagree (U+0345 with no base), and no userName reaches foldKey.
-	if startsWithMark(a) || startsWithMark(b) {
-		return
-	}
 	checkOne(t, a)
 	checkOne(t, b)
 	ka, kb := foldKey(a), foldKey(b)
-	if strings.EqualFold(a, b) && ka != kb {
+	// Rule (1) holds only where NFD does not reorder marks: D145 normalises
+	// before folding and EqualFold does not, so on "a"+U+0345+U+0301 vs
+	// "a"+U+0399+U+0301 they differ and D145 is the definition of uniqueness
+	// (TestFoldKeyEqualFoldDiffers).
+	if norm.NFD.String(a) == a && norm.NFD.String(b) == b && strings.EqualFold(a, b) && ka != kb {
 		t.Fatalf("EqualFold but keys differ: %q %q: %q vs %q", a, b, ka, kb)
 	}
-	if na, nb := norm.NFKD.String(a), norm.NFKD.String(b); utf8.ValidString(na) && utf8.ValidString(nb) && strings.EqualFold(na, nb) && ka != kb {
+	if na, nb := norm.NFKD.String(a), norm.NFKD.String(b); norm.NFD.String(a) == a && norm.NFD.String(b) == b && norm.NFKD.String(na) == na && norm.NFKD.String(nb) == nb && utf8.ValidString(na) && utf8.ValidString(nb) && strings.EqualFold(na, nb) && ka != kb {
 		t.Fatalf("EqualFold(NFKD) but keys differ: %q %q: %q vs %q", a, b, ka, kb)
 	}
 	if ka == kb && !specEqual(t, a, b) {
@@ -345,11 +344,6 @@ func checkFold(t *testing.T, a, b string) {
 	if ka != kb && specEqual(t, a, b) {
 		t.Fatalf("D145-equal, different keys: %q %q: %q vs %q", a, b, ka, kb)
 	}
-}
-
-func startsWithMark(s string) bool {
-	r, _ := utf8.DecodeRuneInString(s)
-	return unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me)
 }
 
 func checkOne(t *testing.T, s string) {

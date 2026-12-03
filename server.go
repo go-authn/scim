@@ -305,17 +305,13 @@ func validString(v string) bool {
 
 // validUserName refuses what makes two userNames look alike while being
 // different: format characters (Cf: zero-width, soft hyphen, bidi overrides)
-// anywhere, white space at either end, and a combining mark (Mn, Mc, Me) as the
-// first character. RFC 7643 §4.1.1 requires only a
+// anywhere, and white space at either end. RFC 7643 §4.1.1 requires only a
 // non-empty, unique, case-insensitive name, so this is the server's policy,
 // the one that keeps "unique" meaning what a person reading the name sees.
 // Compatibility variants (fullwidth letters) are one name in the Memory
 // backend's uniqueness key (foldKey, D145 compatibility caseless).
 func validUserName(v string) bool {
-	if r, _ := utf8.DecodeRuneInString(v); unicode.IsSpace(r) || unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
-		// A name cannot start with a combining mark: D145 (foldKey) and
-		// strings.EqualFold disagree on a string whose first rune is one
-		// (U+0345 has no base to attach to), so no key could be both.
+	if r, _ := utf8.DecodeRuneInString(v); unicode.IsSpace(r) {
 		return false
 	}
 	if r, _ := utf8.DecodeLastRuneInString(v); unicode.IsSpace(r) {
@@ -333,7 +329,7 @@ func (s *Server) validUser(u *User) *Error {
 	u.Schemas = []string{UserSchema}
 	u.Groups = nil // read-only (RFC 7643 §4.1.2)
 	if strings.TrimSpace(u.UserName) == "" || len(u.UserName) > 256 || !validString(u.UserName) || !validUserName(u.UserName) {
-		return badRequest("invalidValue", "userName is required, at most 256 bytes, without control or format characters, without leading or trailing white space, and not starting with a combining mark")
+		return badRequest("invalidValue", "userName is required, at most 256 bytes, without control or format characters, without leading or trailing white space")
 	}
 	if !validString(u.ExternalID) || !validString(u.DisplayName) || len(u.Emails) > 100 {
 		return badRequest("invalidValue", "a value is too long, has control characters, or there are too many emails")

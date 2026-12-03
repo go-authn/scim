@@ -1,64 +1,67 @@
 package scim
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
-	"unicode"
 )
 
-// A userName cannot start with a combining mark (Mn, Mc, Me): D145 and
-// strings.EqualFold disagree on such a string, so the server refuses it.
-var combiningFirst = []string{
-	"ͅ",           // U+0345 alone
-	"́ͅͅ",         // marks only
-	"́" + "alice", // acute first
-	"ः" + "alice", // Mc: devanagari sign visarga
-	"⃝" + "alice", // Me: combining enclosing circle
-	"́ͅ" + "Ί",    // the fuzz-found input family
+// D145 is the definition of uniqueness. NFD reorders marks and strings.EqualFold
+// does not, so on these pairs EqualFold is true and the keys differ. The key is
+// right and the EqualFold implication is what does not hold (checkFold rule 1
+// is limited to NFD-stable inputs).
+var equalFoldDiffers = [][2]string{
+	{"áͅ", "aΊ"}, // iota subscript before / after the acute
 }
 
-func TestValidUserNameRefusesACombiningMarkFirst(t *testing.T) {
-	for _, n := range combiningFirst {
-		if validUserName(n) {
-			t.Errorf("%q starts with a combining mark and must be refused", n)
+func TestFoldKeyEqualFoldDiffers(t *testing.T) {
+	for _, p := range equalFoldDiffers {
+		a, b := p[0], p[1]
+		if !strings.EqualFold(a, b) {
+			t.Errorf("%q %q: EqualFold must be true for this pair", a, b)
 		}
-	}
-	// A mark after a base, a letter first and a non-mark symbol first stay valid.
-	for _, n := range []string{"é", "aliceͅ", "ᾳ", "Ά", "alͅice", "+1", "é"} {
-		if !validUserName(n) {
-			t.Errorf("%q must be accepted", n)
+		if foldKey(a) == foldKey(b) {
+			t.Errorf("%q %q: D145 keeps them apart, keys are equal", a, b)
 		}
-	}
-	// The classes are exactly Mn, Mc, Me.
-	for _, r := range []rune{0x0300, 0x0345, 0x0903, 0x20dd} {
-		if !unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
-			t.Fatalf("U+%04X is not a mark", r)
+		if specEqual(t, a, b) {
+			t.Errorf("%q %q: the D145 oracle says equal", a, b)
 		}
+		checkFold(t, a, b) // rule (1) is skipped here, the others hold
 	}
 }
 
-func TestPostUserWithACombiningMarkFirstIs400(t *testing.T) {
-	for _, n := range combiningFirst {
-		s := &Server{Backend: NewMemory()}
-		if code, body := postUser(s, n); code != http.StatusBadRequest {
-			t.Errorf("POST userName %q: %d %s, want 400", n, code, body)
-		}
-	}
-	s := &Server{Backend: NewMemory()}
-	if code, _ := postUser(s, "é"); code != http.StatusCreated {
-		t.Errorf("a mark after a base: %d, want 201", code)
-	}
-}
-
-// TestFoldKeyFuzzFoundPair: the exact input FuzzFoldKey's oracle used to fail
-// on. validUserName refuses it, so the keys need not match; checkFold skips it.
+// TestFoldKeyFuzzFoundPair: the pair FuzzFoldKey found. It used to fail the
+// EqualFold implication; the key was right, the oracle was not.
 func TestFoldKeyFuzzFoundPair(t *testing.T) {
 	a, b := "́ͅ", "Ί"
-	if validUserName(a) {
-		t.Fatalf("%q must be refused by validUserName", a)
+	if !validUserName("a" + a) {
+		t.Fatal("a name with marks after a base must be valid")
 	}
-	if !startsWithMark(a) || startsWithMark(b) {
-		t.Fatal("startsWithMark")
+	checkFold(t, a, b)
+}
+
+// A name that starts with a combining mark is a valid userName for the
+// server and, above all, a stored one stays editable: an IdP deprovisions with
+// PATCH active=false, and that must not fail on the name.
+func TestStoredUserWithACombiningMarkFirstCanBePatched(t *testing.T) {
+	for _, name := range []string{"ͅ", "́alice", "ःalice", "⃝alice"} {
+		m := NewMemory()
+		u := User{ID: "id-1", UserName: name, Schemas: []string{UserSchema}}
+		if err := m.CreateUser(context.Background(), u); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		s := &Server{Backend: m}
+		body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"active","value":false}]}`
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPatch, "/Users/"+u.ID, strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("PATCH active=false on %q: %d %s", name, w.Code, w.Body.String())
+		}
+		got, err := m.GetUser(context.Background(), u.ID)
+		if err != nil || got.Enabled() {
+			t.Errorf("%q: still active (%v)", name, err)
+		}
 	}
-	checkFold(t, a, b) // skipped, must not fail
 }
