@@ -15,7 +15,8 @@ import (
 // oracle for the index.
 func scanTaken(m *Memory, name, except string) bool {
 	for id, u := range m.users {
-		if id != except && strings.EqualFold(u.UserName, name) {
+		// NFKD, not foldKey's NFKC: a different path to the same policy.
+		if id != except && strings.EqualFold(norm.NFKD.String(u.UserName), norm.NFKD.String(name)) {
 			return true
 		}
 	}
@@ -40,7 +41,8 @@ func checkIndex(t *testing.T, m *Memory) {
 // micro/Mu), dotted and dotless i, a multi-byte letter and invalid bytes.
 var foldAlphabet = []string{"a", "A", "k", "K", "K", "s", "S", "ſ", "σ", "ς", "Σ",
 	"Ǆ", "ǅ", "ǆ", "µ", "μ", "Μ", "i", "I", "İ", "ı", "é", "É",
-	"-", "@", "1", "\xff", "\xfe", "ß", "ẞ"}
+	"-", "@", "1", "\xff", "\xfe", "ß", "ẞ",
+	"ẘ", "w", "W", "̊", "⁰", "0"}
 
 func TestFoldKeyMatchesEqualFold(t *testing.T) {
 	var all []string
@@ -56,9 +58,77 @@ func TestFoldKeyMatchesEqualFold(t *testing.T) {
 	}
 	gen("", 2)
 	for _, a := range all {
+		checkOne(t, a)
 		for _, b := range all {
-			if (foldKey(a) == foldKey(b)) != sameName(a, b) {
-				t.Fatalf("%q vs %q: foldKey equal %v, NFKC+EqualFold %v", a, b, foldKey(a) == foldKey(b), sameName(a, b))
+			checkPair(t, a, b)
+		}
+	}
+
+	// The reverse direction is the NFKC policy, and it must not be a no-op:
+	// these differ under EqualFold and share a key only through NFKC (and,
+	// for the ẘ and ǰ pairs, through the second normalisation after the fold).
+	for _, p := range [][2]string{
+		{"⁰", "0"}, {"ϲ", "Σ"}, {"ﬁ", "FI"}, {"ａlice", "ALICE"}, {"ſ", "S"},
+		{"ẘ", "W̊"}, {"ǰ", "J̌"}, {"ẘ", "ẘ"},
+	} {
+		if foldKey(p[0]) != foldKey(p[1]) {
+			t.Errorf("%q and %q must share a key: %q vs %q", p[0], p[1], foldKey(p[0]), foldKey(p[1]))
+		}
+	}
+	// ... and the key must not merge what neither EqualFold nor NFKC does.
+	for _, p := range [][2]string{{"a", "b"}, {"i", "İ"}, {"ß", "ss"}, {"w", "ẘ"}, {"j", "ǰ"}} {
+		if foldKey(p[0]) == foldKey(p[1]) {
+			t.Errorf("%q and %q must have distinct keys, both %q", p[0], p[1], foldKey(p[0]))
+		}
+	}
+}
+
+// TestFoldKeySettlesEarly holds the loop's exit: a name whose key is already
+// stable after one round must not be normalised eight times.
+func TestFoldKeySettlesEarly(t *testing.T) {
+	n := testing.AllocsPerRun(100, func() { _ = foldKey("ａlice.Smith") })
+	if n > 8 { // 5 measured; eight rounds would cost about 20
+		t.Fatalf("foldKey on a non-ASCII name: %v allocations, the fixed-point loop does not stop early", n)
+	}
+}
+
+// foldForms: a string and its canonically equivalent spellings.
+func foldForms(s string) []string {
+	return []string{s, norm.NFC.String(s), norm.NFD.String(s)}
+}
+
+// checkFold is the oracle, deliberately not sharing foldKey's code path: it
+// asks only (a) EqualFold(a, b) implies one key; (b) each input has one key
+// across its own, NFC and NFD spellings (canonical equivalence, UAX #15); (c)
+// a key is a fixed point. A key built as NFKC-then-fold alone fails (b):
+// U+1E98 and W+U+030A fold to two different strings.
+func checkFold(t *testing.T, a, b string) {
+	t.Helper()
+	checkOne(t, a)
+	checkOne(t, b)
+	checkPair(t, a, b)
+}
+
+func checkOne(t *testing.T, s string) {
+	t.Helper()
+	k := foldKey(s)
+	for _, f := range foldForms(s) {
+		if foldKey(f) != k {
+			t.Fatalf("%q and its form %q have keys %q and %q", s, f, k, foldKey(f))
+		}
+	}
+	if foldKey(k) != k {
+		t.Fatalf("key of %q is not a fixed point: %q then %q", s, k, foldKey(k))
+	}
+}
+
+func checkPair(t *testing.T, a, b string) {
+	t.Helper()
+	// EqualFold on ANY canonical spelling of the two names must give one key.
+	for _, x := range foldForms(a) {
+		for _, y := range foldForms(b) {
+			if strings.EqualFold(x, y) && foldKey(a) != foldKey(b) {
+				t.Fatalf("%q and %q are EqualFold but the keys of %q and %q differ: %q vs %q", x, y, a, b, foldKey(a), foldKey(b))
 			}
 		}
 	}
@@ -72,10 +142,11 @@ func FuzzFoldKey(f *testing.F) {
 	f.Add("ϲ", "Σ")
 	f.Add("⁰", "0")
 	f.Add("ﬁ", "FI")
+	f.Add("ẘ", "W̊")
+	f.Add("ǰ", "J̌")
+	f.Add("ẘ", "ẘ")
 	f.Fuzz(func(t *testing.T, a, b string) {
-		if (foldKey(a) == foldKey(b)) != sameName(a, b) {
-			t.Fatalf("%q vs %q: foldKey equal %v, NFKC+EqualFold %v", a, b, foldKey(a) == foldKey(b), sameName(a, b))
-		}
+		checkFold(t, a, b)
 	})
 }
 
@@ -85,15 +156,6 @@ func TestFoldKeyASCIIFastPath(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { _ = foldKey("alice.Smith") }); n > 1 {
 		t.Fatalf("foldKey on an ASCII name: %v allocations, want at most 1", n)
 	}
-}
-
-// sameName is foldKey's contract: two names share a key exactly when they are
-// equal under simple case folding AFTER NFKC. Since the userName policy put
-// NFKC in front of the fold, bare strings.EqualFold is too strict an oracle:
-// it separates "ϲ" (U+03F2, NFKC σ) from "Σ" and "⁰" from "0", which the
-// service provider deliberately treats as one name.
-func sameName(a, b string) bool {
-	return strings.EqualFold(norm.NFKC.String(a), norm.NFKC.String(b))
 }
 
 // TestMemoryIndexAgainstScan drives random creates, replaces and deletes and

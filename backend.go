@@ -64,11 +64,12 @@ func NewMemory() *Memory {
 	return &Memory{users: map[string]User{}, groups: map[string]Group{}, names: map[string]string{}}
 }
 
-// foldKey maps a userName to a string that is equal for two names exactly
-// when strings.EqualFold says they are equal: each rune becomes the smallest
-// rune of its unicode.SimpleFold orbit (EqualFold's own equivalence; invalid
-// bytes all decode to U+FFFD there and here). ASCII names, the common case,
-// are upper-cased: for ASCII letters the orbit minimum is the capital.
+// foldKey maps a userName to a string that is equal for two names whenever
+// strings.EqualFold says they are equal (and for more: see NFKC below): each
+// rune becomes the smallest rune of its unicode.SimpleFold orbit (EqualFold's
+// own equivalence; invalid bytes all decode to U+FFFD there and here), and the
+// result is renormalised, as toNFKC_Casefold does. ASCII names, the common
+// case, are lower-cased: for ASCII letters that is the orbit's lower-case rune.
 //
 // The name is first put in NFKC (UAX #15), so that spellings a person reads as
 // one name -- a fullwidth "ａlice" and "alice", "ﬁ" and "fi" -- share one key.
@@ -85,13 +86,42 @@ func foldKey(s string) string {
 		}
 	}
 	if ascii {
-		return strings.ToUpper(s)
+		return strings.ToLower(s)
 	}
+	// toNFKC_Casefold (Unicode 3.13 D145) is NFKC(casefold(NFKC(x))): folding
+	// can produce a string that is no longer normalised (U+1E98 ẘ folds to
+	// itself, but W+U+030A folds to w+U+030A, and only a second NFKC makes
+	// the two spellings meet). Repeat until the key stops changing so that
+	// the key is a fixed point and every canonically equivalent spelling of
+	// a folded name reaches it. It settles in two rounds; the bound only
+	// guards a pathological input.
+	key := s
+	for range 8 {
+		next := norm.NFKC.String(foldRunes(norm.NFKC.String(key)))
+		if next == key {
+			break
+		}
+		key = next
+	}
+	return key
+}
+
+// foldRunes maps each rune to the smallest LOWER-case rune of its
+// unicode.SimpleFold orbit (the smallest rune when the orbit has none: İ).
+// Lower case, as in Unicode case folding, so that the second NFKC can compose:
+// W+U+030A must become w+U+030A and then U+1E98, which has no upper-case form.
+func foldRunes(s string) string {
 	var b strings.Builder
-	for _, r := range norm.NFKC.String(s) {
-		low := r
+	b.Grow(len(s))
+	for _, r := range s {
+		low, lower := r, unicode.IsLower(r)
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			low = min(low, f)
+			switch fl := unicode.IsLower(f); {
+			case fl && !lower:
+				low, lower = f, true
+			case fl == lower:
+				low = min(low, f)
+			}
 		}
 		b.WriteRune(low)
 	}
@@ -215,7 +245,7 @@ func (m *Memory) ListUsers(_ context.Context, f *Filter) ([]User, error) {
 		var out []User
 		wantKey := ""
 		if attr == "username" {
-			wantKey = foldKey(want) // a superset of EqualFold: the Server filters exactly after
+			wantKey = foldKey(want) // the key also unifies NFKC-equivalent spellings, which EqualFold keeps apart; the Server filters after
 		}
 		for _, u := range m.users {
 			if attr == "username" && foldKey(u.UserName) == wantKey ||
