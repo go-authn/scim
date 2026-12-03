@@ -1,9 +1,50 @@
 package scim
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
+	"time"
 )
+
+// A Backend with weaker uniqueness can hold two accounts for one key: the
+// Server answers one userName eq with the oldest (ties: the lowest id).
+func TestServerUserNameEqReturnsTheOldestOfTwo(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name     string
+		ida, idb string
+		ta, tb   time.Time
+		wantID   string
+	}{
+		{"older wins over lower id", "a", "b", t0.Add(time.Hour), t0, "b"},
+		{"older wins, other order", "b", "a", t0, t0.Add(time.Hour), "b"},
+		{"tie: lowest id", "b", "a", t0, t0, "a"},
+		{"tie: lowest id, other order", "a", "b", t0, t0, "a"},
+	} {
+		m := NewMemory()
+		for _, u := range []User{
+			{ID: c.ida, UserName: "ａlice", Meta: Meta{Created: c.ta}},
+			{ID: c.idb, UserName: "alice", Meta: Meta{Created: c.tb}},
+		} {
+			m.users[u.ID] = u
+		}
+		s := &Server{Backend: lowerUnique{m}}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/Users?filter="+url.QueryEscape(`userName eq "alice"`), nil))
+		var r struct {
+			Resources []struct {
+				ID string `json:"id"`
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || len(r.Resources) != 1 || r.Resources[0].ID != c.wantID {
+			t.Errorf("%s: %s, want only %s", c.name, w.Body.String(), c.wantID)
+		}
+	}
+}
 
 // Every string operator on userName works on UserNameKey of both sides, for
 // the 10 pairs of filterPairs (stored p[0], looked up p[1], one key).
