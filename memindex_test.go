@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // scanTaken is the old O(N) implementation of userNameTaken, kept as the
@@ -55,8 +57,8 @@ func TestFoldKeyMatchesEqualFold(t *testing.T) {
 	gen("", 2)
 	for _, a := range all {
 		for _, b := range all {
-			if (foldKey(a) == foldKey(b)) != strings.EqualFold(a, b) {
-				t.Fatalf("%q vs %q: foldKey equal %v, EqualFold %v", a, b, foldKey(a) == foldKey(b), strings.EqualFold(a, b))
+			if (foldKey(a) == foldKey(b)) != sameName(a, b) {
+				t.Fatalf("%q vs %q: foldKey equal %v, NFKC+EqualFold %v", a, b, foldKey(a) == foldKey(b), sameName(a, b))
 			}
 		}
 	}
@@ -67,11 +69,31 @@ func FuzzFoldKey(f *testing.F) {
 	f.Add("K", "K")
 	f.Add("\xff", "\xfe")
 	f.Add("ς", "Σ")
+	f.Add("ϲ", "Σ")
+	f.Add("⁰", "0")
+	f.Add("ﬁ", "FI")
 	f.Fuzz(func(t *testing.T, a, b string) {
-		if (foldKey(a) == foldKey(b)) != strings.EqualFold(a, b) {
-			t.Fatalf("%q vs %q", a, b)
+		if (foldKey(a) == foldKey(b)) != sameName(a, b) {
+			t.Fatalf("%q vs %q: foldKey equal %v, NFKC+EqualFold %v", a, b, foldKey(a) == foldKey(b), sameName(a, b))
 		}
 	})
+}
+
+// TestFoldKeyASCIIFastPath holds the ASCII shortcut: it must cost one
+// allocation at most (the NFKC + builder path costs several).
+func TestFoldKeyASCIIFastPath(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { _ = foldKey("alice.Smith") }); n > 1 {
+		t.Fatalf("foldKey on an ASCII name: %v allocations, want at most 1", n)
+	}
+}
+
+// sameName is foldKey's contract: two names share a key exactly when they are
+// equal under simple case folding AFTER NFKC. Since the userName policy put
+// NFKC in front of the fold, bare strings.EqualFold is too strict an oracle:
+// it separates "ϲ" (U+03F2, NFKC σ) from "Σ" and "⁰" from "0", which the
+// service provider deliberately treats as one name.
+func sameName(a, b string) bool {
+	return strings.EqualFold(norm.NFKC.String(a), norm.NFKC.String(b))
 }
 
 // TestMemoryIndexAgainstScan drives random creates, replaces and deletes and
